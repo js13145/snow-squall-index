@@ -1,7 +1,6 @@
 # snow-squall-index
 
 
-rgjhdffidshdfgjfodsjfdgo
 Our index is intended for drivers, trucking and freight companies, state DOTs, and emergency managers need a snow squall index, along with forecasters issuing Snow Squall Warnings. Squalls are brief (often under an hour) and localized, so they are easy to miss in a standard snowfall forecast. They matter most along high-speed corridors like I-80 and I-99 near State College, where a sudden drop to near-zero visibility can cause multi-vehicle pileups.
 
 The main harms are whiteout visibility, rapid temperature drops, strong gusty winds, and flash freezing of wet roads, which together create very sudden, dangerous driving conditions. Even light accumulations can be hazardous because of how quickly conditions change. The benefits are minor: squalls usually clear fast and add small amounts of snowpack and moisture. The index is mainly a hazard tool.
