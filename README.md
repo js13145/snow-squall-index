@@ -12,3 +12,5 @@ Uncertainties: Even at 3 km, the HRRR can misplace the squall by tens of miles, 
 Our variables: visibility, precip rate, temperature, wind gusts, u and v wind, CAPE, total cloud cover, total wind speed.
 
 Formula: The index taking those aforementioned variables into account, and makes temperature contribute 30%, precipitation contribute 20%, CAPE contribute 5%, wind gusts contribute 10%, visibility contribute 20%, cloud cover contribute 5%, and wind speed contribute 5% to calculate the final index.
+
+Team: Josh Cooper, Molly Godfried, Jake Soldani
