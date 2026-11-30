@@ -1,1 +1,1008 @@
+Milestone 2 — Threat index implementation, case testing, and script preparation
+Goal: Translate the MS1 hazard concept into a documented, array-based index and prove that it behaves logically for contrasting weather cases. Make a series of comparison maps and an offline terminal script.
 
+Keep the science in your hands: these cells demonstrate file loading, array/function signatures, sanity checks, plotting loops and script organization. Your group must design the actual index, choose thresholds/weights and evaluate against observations.
+
+Shared group workspace (review before starting MS2)
+Continue working in the same shared group project directory used for MS1. Open your notebook from the shared directory (or verify the working directory with pwd -P in a terminal) so relative paths such as data/primary_event.nc point to the group's saved files.
+
+Reuse, do not duplicate: Put the MS1 primary-event NetCDF, MS2 high/low-event NetCDFs, your final threat_index.py, and output images in the group project area—not individual home folders. The example DATA_DIR = Path("data") below points to the shared group's data/ folder only if your working directory is the group project directory. Do not re-download a case simply because another group member already acquired it. Ask before deleting shared data or overwriting a teammate's outputs.
+
+Collaboration: Work in separate notebooks or scripts while developing, then consolidate and test the submitted group version. Do not have two group members edit the same notebook simultaneously. If a shared-folder permission issue arises, ask the instructor/TA for assistance.
+
+Canvas submission: In addition to the group's notebook and script, every member must independently submit their own Canvas reflection covering their contributions, other group members' contributions, and the group's collaboration.
+
+1. Define audience, inputs and algorithm logic
+State the target users and how to interpret 0 and 100 (or your chosen scale). For ≥4 meteorological inputs explain units, meaningful thresholds, normalization, weights, and possible false alarms. Avoid averaging raw values with incompatible units (Kelvin + wind speed + pressure). Give a transparent formula or pseudocode.
+
+Your scientifically justified narrative/table goes here. Screenshot 2026-11-26 at 9.28.32 PM.png
+
+Target users and what the scale means: This index is for people who have to make travel decisions during winter weather, like drivers, truckers, DOT crews, and emergency managers. A snow squall is a short, intense burst of snow with strong gusts and a sudden drop in visibility, usually along a cold front. It often only lasts under an hour, but it can cause a whiteout and flash freezing on roads really fast. A 0 means none of the squall ingredients are there, and a 100 means every input is at its most threatening value at once (freezing temps, heavy precip, visibility under 400 m, strong gusts, and so on). Around 50 means a few ingredients are present but not all of them, so it's worth watching. It's a relative score, not a probability, and we haven't calibrated it against observations.
+
+Inputs, units, and thresholds: We used eight inputs and converted each one to a 0 to 1 contribution so we never average values with different units. Temperature (K converted to °F) is 0 at 45°F or warmer and 1 at 32°F or colder, since snow needs near-freezing air. Precip rate (kg/m²/s) is 0 at 0.0007 or less and 1 at 0.003 or more, which is roughly 2.5 to 11 mm/hr liquid, because squalls are heavy bursts. Visibility (m) is 0 at 800 m or more and 1 at 400 m or less (about a quarter mile) since sudden whiteout is the main hazard. Wind gust (m/s) is 0 at 7 or less and 1 at 14 or more (about 31 mph). Max 10 m wind speed (m/s) is 0 at 4 or less and 1 at 10 or more. CAPE (J/kg) is 0 at 0 and 1 at 50 or more, since winter CAPE is small so even 50 matters. Dew point (°F) is 0 at 10 or less and 1 at 29 or more, which works as a check that there's enough moisture. Cloud cover (%) is 0 at 50 or less and 1 at 100, since squalls come with a thick band of cloud.
+
+Normalization: Each value is converted to the units above and then scaled with a straight line between its 0 point and its 1 point, and anything past either end is capped at 0 or 1. For temperature and visibility the line runs "backwards" because lower values are more threatening. This way a contribution of 1 always means more threat. For example, temperature is 0 above 45°F, rises linearly from 0 to 1 between 45°F and 32°F, and is 1 below 32°F.
+
+Weights: The weights add up to 1.0. Temperature gets the most (0.30) because it's a requirement, since no freezing air means no snow squall, and a sharp temperature drop marks the front. Precip rate and visibility get 0.20 each because they measure the intensity and the impact most directly. Wind gusts get 0.10 since they add hazard and cut visibility further. Max wind speed, CAPE, dew point, and cloud cover get 0.05 each because they're supporting ingredients that matter but are weaker or overlap with the bigger ones.
+
+Formula: For every grid point, Index = 100 x (0.30 x temp + 0.20 x precip + 0.20 x visibility + 0.10 x gust + 0.05 x wind + 0.05 x CAPE + 0.05 x dew point + 0.05 x cloud), where each term is its 0 to 1 contribution.
+
+Possible false alarms: Since it's a weighted sum, a long steady snowstorm can score high even though it isn't a squall, because it also has cold air, heavy precip, and low visibility. Lake-effect snow bands can look similar too. A cold, windy, cloudy day with low visibility from fog or blowing snow could get a moderate score with no heavy precip. Some inputs also overlap (temperature and dew point, gusts and wind speed, and model visibility depends partly on precip rate), so the effective weights aren't exactly what the numbers say. We also don't check precip type, so cold air alone doesn't guarantee snow. Finally, squalls are narrow and short, and the HRRR can place them an hour or a few tens of km off, which causes misses and false alarms at specific spots.
+
+Note: we did the table, but changed the weights through the process of this assignment, so this part was written after the changes
+
+from pathlib import Path
+import numpy as np
+import xarray as xr
+import matplotlib.pyplot as plt
+import pandas as pd
+import cartopy.crs as ccrs
+import cartopy.feature as cfeature
+
+DATA_DIR = Path("data")
+PRIMARY_CASE = DATA_DIR / "primary_event.nc"  # Replace with the file saved in MS1
+HIGH_CASE = DATA_DIR / "HIGH_CASE.nc"
+LOW_CASE = DATA_DIR / "LOW_CASE.nc"
+OUTPUT_DIR = Path("website/images")
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+# We only open saved data here. No model download should occur in this notebook.
+if PRIMARY_CASE.is_file():
+    ds = xr.open_dataset(PRIMARY_CASE)
+    display(ds)
+    print("Dataset dimensions:", ds.sizes)
+    print("Available variables:", list(ds.data_vars))
+    print("Available coordinates:", list(ds.coords))
+else:
+    print("Update PRIMARY_CASE to your MS1 NetCDF file before continuing.")
+
+# Identify the dimension that represents different forecast times by inspecting ds.
+# It might be called step, valid_time, or something else in your file.
+# Once the file is open, set LEAD_DIM to the appropriate DIMENSION name.
+LEAD_DIM = "step"  # EDIT after inspecting ds.dims
+
+sh: 1: getfattr: not found
+<xarray.Dataset> Size: 4GB
+Dimensions:                 (step: 49, y: 1059, x: 1799)
+Coordinates:
+  * step                    (step) timedelta64[ns] 392B 00:00:00 ... 2 days 0...
+    time                    datetime64[ns] 8B ...
+    heightAboveGround       float64 8B ...
+    latitude                (y, x) float64 15MB ...
+    longitude               (y, x) float64 15MB ...
+    valid_time              (step) datetime64[ns] 392B ...
+    gribfile_projection     float64 8B ...
+    surface                 float64 8B ...
+    heightAboveGroundLayer  float64 8B ...
+    atmosphere              float64 8B ...
+Dimensions without coordinates: y, x
+Data variables:
+    t2m                     (step, y, x) float32 373MB ...
+    vis                     (step, y, x) float32 373MB ...
+    gust                    (step, y, x) float32 373MB ...
+    prate                   (step, y, x) float32 373MB ...
+    max_10si                (step, y, x) float32 373MB ...
+    u10                     (step, y, x) float32 373MB ...
+    v10                     (step, y, x) float32 373MB ...
+    cape                    (step, y, x) float32 373MB ...
+    tcc                     (step, y, x) float32 373MB ...
+    d2m                     (step, y, x) float32 373MB ...
+Attributes:
+    GRIB_edition:            2
+    GRIB_centre:             kwbc
+    GRIB_centreDescription:  US National Weather Service - NCEP
+    GRIB_subCentre:          0
+    Conventions:             CF-1.7
+    institution:             US National Weather Service - NCEP
+    model:                   hrrr
+    product:                 sfc
+    description:             High-Resolution Rapid Refresh - CONUS
+    search:                  :TMP:2 m above ground:
+Dataset dimensions: Frozen({'step': 49, 'y': 1059, 'x': 1799})
+Available variables: ['t2m', 'vis', 'gust', 'prate', 'max_10si', 'u10', 'v10', 'cape', 'tcc', 'd2m']
+Available coordinates: ['time', 'step', 'heightAboveGround', 'latitude', 'longitude', 'valid_time', 'gribfile_projection', 'surface', 'heightAboveGroundLayer', 'atmosphere']
+2. Normalize, weight, and combine your input variables
+The key scientific task in MS2 is converting several meteorological fields into one meaningful index. The original class example below uses a pool-use index to show the process. Your group should select its own hazard, criteria, and weights.
+
+A useful sequence is:
+
+Select at least four meteorological fields from the same forecast time and spatial grid.
+Convert units where necessary (e.g., K to °F, m/s to kt).
+Normalize each input to a contribution between 0 and 1. This makes variables with very different units comparable. A high contribution should consistently mean more of the thing your index measures (e.g., greater threat for a hazard index, or better conditions for a pool-use index).
+Weight each contribution based on its importance, documenting the reasoning rather than choosing weights arbitrarily.
+Combine them at every grid point, and scale the result (e.g., multiply by 100).
+Original class example: Pool Use Index (PUI)
+Here 0 = no pool use and 100 = best possible pool conditions. We build contributions on a 0–1 scale and multiply the weighted sum by 100.
+
+Desired conditions:
+
+Temperature between 80–90°F
+Cloud cover less than 50%
+Dew point between 40–70°F
+Wind speed less than 10 kt
+Illustrative weights:
+
+Temperature: 60%
+Wind: 20%
+Dew point: 10%
+Clouds: 10%
+The temperature contribution is defined as follows: 0 below 60°F, rises linearly from 0 to 1 between 60–80°F, equals 1 from 80–90°F, declines linearly from 1 to 0.5 between 90–110°F, and equals 0.5 at or above 110°F. These choices are teaching examples, not empirically validated comfort thresholds.
+
+Important: Normalizing is not necessarily dividing by the largest value in the data. It means converting physical values into a meaningful common scale using thresholds, ranges, or other defensible rules.
+
+# A small example temperature grid in degrees F (not your project's data).
+# This makes it easy to see exactly what happens at each grid point.
+temp_f = np.array([[55., 70., 85.],
+                   [95., 105., 115.]])
+
+# Begin with an output array containing zeros and the same shape as temp_f.
+temp_contribution = np.zeros_like(temp_f)
+
+# 60 <= T < 80: increase linearly from 0 to 1
+mask = (temp_f >= 60) & (temp_f < 80)
+temp_contribution[mask] = (temp_f[mask] - 60) / 20
+
+# 80 <= T <= 90: ideal, contribution = 1
+mask = (temp_f >= 80) & (temp_f <= 90)
+temp_contribution[mask] = 1.0
+
+# 90 < T < 110: decline from 1 to 0.5
+mask = (temp_f > 90) & (temp_f < 110)
+temp_contribution[mask] = 1.0 - (temp_f[mask] - 90) * (0.5 / 20)
+
+# T >= 110: contribution = 0.5
+mask = temp_f >= 110
+temp_contribution[mask] = 0.5
+
+print("Input temperature array (°F):")
+print(temp_f)
+print("Normalized temperature contribution (0–1):")
+print(temp_contribution)
+print("Input shape:", temp_f.shape, "Output shape:", temp_contribution.shape)
+
+Input temperature array (°F):
+[[ 55.  70.  85.]
+ [ 95. 105. 115.]]
+Normalized temperature contribution (0–1):
+[[0.    0.5   1.   ]
+ [0.875 0.625 0.5  ]]
+Input shape: (2, 3) Output shape: (2, 3)
+i = 0 
+
+#dew point
+dpt_f = (ds['d2m'].values[i] - 273.15) * (9/5) + 32
+
+# Dew point contribution
+dpt_contribution = np.zeros_like(dpt_f)
+
+mask = (dpt_f <= 10)
+dpt_contribution[mask] = 0.0
+
+mask = (dpt_f > 10) & (dpt_f < 29)
+dpt_contribution[mask] = (dpt_f[mask] - 10) / 19
+
+mask = (dpt_f >= 29)
+dpt_contribution[mask] = 1.0
+
+
+print("Input dew point array (°F):")
+print(dpt_f)
+print("Normalized dew point contribution (0–1):")
+print(dpt_contribution)
+print("Input shape:", dpt_f.shape, "Output shape:", dpt_contribution.shape)
+
+#vis
+visi = (ds['vis'].values[i])
+
+vis_contribution = np.zeros_like(visi)
+
+mask = (visi >= 800)
+vis_contribution[mask] = 0.0
+
+mask = (visi >= 400) & (visi < 800)
+vis_contribution[mask] = (visi[mask] - 800) / -400
+
+mask = (visi <= 400)
+vis_contribution[mask] = 1.0
+
+print("Input visibility array (m):")
+print(visi)
+print("Normalized visibility contribution (0–1):")
+print(vis_contribution)
+print("Input shape:", visi.shape, "Output shape:", vis_contribution.shape)
+
+#cloud
+clo = (ds['tcc'].values[i])
+
+clo_contribution = np.zeros_like(clo)
+
+mask = (clo >= 100)
+clo_contribution[mask] = 0.0
+
+mask = (clo >= 50) & (clo <100)
+clo_contribution[mask] = (clo[mask] - 100) / -50
+
+mask = (clo <= 50)
+clo_contribution[mask] = 1.0
+
+print("Input cloud cover array (%):")
+print(clo)
+print("Normalized cloud cover contribution (0–1):")
+print(clo_contribution)
+print("Input shape:", clo.shape, "Output shape:", clo_contribution.shape)
+
+
+# Wind speed
+w_speed = ds['max_10si'].values[i]
+
+speed_contribution = np.zeros_like(w_speed)
+
+# Wind speeds <= 4 m/s contribute 0
+mask = (w_speed <= 4)
+speed_contribution[mask] = 0.0
+
+# Wind speeds between 4 and 10 m/s increase linearly from 0 to 1
+mask = (w_speed > 4) & (w_speed < 10)
+speed_contribution[mask] = (w_speed[mask] - 4) / 6
+
+# Wind speeds >= 10 m/s contribute 1
+mask = (w_speed >= 10)
+speed_contribution[mask] = 1.0
+
+print("Input wind speed array (m/s):")
+print(w_speed)
+print("Normalized wind speed contribution (0–1):")
+print(speed_contribution)
+Input temperature array (°F):
+[[63.95214  63.83964  63.83964  ... 77.45214  77.45214  77.339645]
+ [63.83964  63.83964  63.727142 ... 77.45214  77.45214  77.339645]
+ [63.83964  63.727142 63.727142 ... 77.45214  77.45214  77.339645]
+ ...
+ [47.302143 47.302143 47.302143 ... 17.827143 17.939644 18.164642]
+ [47.189644 47.189644 47.189644 ... 17.714642 17.827143 18.164642]
+ [47.189644 47.189644 47.189644 ... 17.939644 18.052143 18.164642]]
+Normalized temperature contribution (0–1):
+[[0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ ...
+ [0. 0. 0. ... 1. 1. 1.]
+ [0. 0. 0. ... 1. 1. 1.]
+ [0. 0. 0. ... 1. 1. 1.]]
+Input shape: (1059, 1799) Output shape: (1059, 1799)
+
+Input precip rate array (kg/m^2/s):
+[[0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ ...
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]]
+Normalized precip rate contribution (0-1):
+[[0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ ...
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]]
+Shapes: (1059, 1799) (1059, 1799)
+Contribution min/max: 0.0 0.0
+
+Input CAPE array (J/kg):
+[[ 9.6  9.9 10.3 ... 47.  48.6 50.4]
+ [ 9.9 10.9 11.3 ... 41.1 40.6 48.6]
+ [10.3 11.4 11.9 ... 39.9 39.7 47.2]
+ ...
+ [ 3.1  3.1  3.1 ...  6.7  7.3  6.9]
+ [ 2.9  2.9  2.9 ...  5.9  6.1  7.5]
+ [ 2.7  2.7  2.8 ...  7.6  7.7  7.9]]
+Normalized CAPE contribution (0–1):
+[[0.192      0.198      0.206      ... 0.94       0.97199994 1.        ]
+ [0.198      0.218      0.22600001 ... 0.82199997 0.812      0.97199994]
+ [0.206      0.22799999 0.23799999 ... 0.79800004 0.794      0.944     ]
+ ...
+ [0.062      0.062      0.062      ... 0.134      0.146      0.138     ]
+ [0.058      0.058      0.058      ... 0.118      0.122      0.15      ]
+ [0.054      0.054      0.056      ... 0.152      0.154      0.158     ]]
+
+Input wind gust array (m/s):
+[[ 7.6085224  7.6710224  7.6710224 ...  7.4210224  7.4835224  7.5460224]
+ [ 7.6085224  7.6085224  7.6710224 ...  7.4210224  7.6085224  7.6710224]
+ [ 7.6085224  7.6710224  7.7335224 ...  7.6085224  7.6710224  7.6710224]
+ ...
+ [ 8.233522   8.296022   8.233522  ... 10.358522  10.233522  10.296022 ]
+ [ 8.296022   8.296022   8.233522  ... 10.421022  10.296022  10.296022 ]
+ [ 8.296022   8.296022   8.233522  ... 11.546022  11.546022  11.796022 ]]
+Normalized wind gust contribution (0–1):
+[[0.08693177 0.09586035 0.09586035 ... 0.06014606 0.06907463 0.07800321]
+ [0.08693177 0.08693177 0.09586035 ... 0.06014606 0.08693177 0.09586035]
+ [0.08693177 0.09586035 0.10478891 ... 0.08693177 0.09586035 0.09586035]
+ ...
+ [0.17621748 0.18514606 0.17621748 ... 0.47978893 0.46193177 0.47086033]
+ [0.18514606 0.18514606 0.17621748 ... 0.4887175  0.47086033 0.47086033]
+ [0.18514606 0.18514606 0.17621748 ... 0.64943177 0.64943177 0.68514603]]
+Input shape: (1059, 1799) Output shape: (1059, 1799)
+
+Input dew point array (°F):
+[[54.058624 54.171124 54.171124 ... 71.38362  71.38362  71.496124]
+ [54.058624 53.94612  54.058624 ... 71.27112  71.27112  71.496124]
+ [54.058624 54.058624 54.058624 ... 71.15862  71.27112  71.38362 ]
+ ...
+ [42.921124 42.921124 42.808624 ... 10.071125 10.183624 10.633625]
+ [43.033623 43.033623 42.921124 ... 10.071125 10.183624 10.746124]
+ [43.146126 43.033623 43.033623 ... 10.521124 10.633625 10.746124]]
+Normalized dew point contribution (0–1):
+[[1.         1.         1.         ... 1.         1.         1.        ]
+ [1.         1.         1.         ... 1.         1.         1.        ]
+ [1.         1.         1.         ... 1.         1.         1.        ]
+ ...
+ [1.         1.         1.         ... 0.00374342 0.00966443 0.03334869]
+ [1.         1.         1.         ... 0.00374342 0.00966443 0.0392697 ]
+ [1.         1.         1.         ... 0.02742757 0.03334869 0.0392697 ]]
+Input shape: (1059, 1799) Output shape: (1059, 1799)
+Input visibility array (m):
+[[24000. 23800. 23700. ... 17800. 17700. 17600.]
+ [23900. 23900. 23800. ... 18000. 17900. 17700.]
+ [23800. 23800. 23600. ... 18100. 17900. 17700.]
+ ...
+ [16800. 16800. 16900. ... 22100. 22100. 21700.]
+ [16600. 16700. 16700. ... 22000. 22000. 21600.]
+ [16400. 16500. 16500. ... 21400. 21500. 21500.]]
+Normalized visibility contribution (0–1):
+[[0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ ...
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]
+ [0. 0. 0. ... 0. 0. 0.]]
+Input shape: (1059, 1799) Output shape: (1059, 1799)
+Input cloud cover array (%):
+[[ 50.  50.  50. ...  14.  15.  15.]
+ [ 50.  50.  50. ...  16. 100.  14.]
+ [ 50.  50.  50. ...  14. 100.  13.]
+ ...
+ [ 36. 100. 100. ...  99.  99.  99.]
+ [ 41. 100. 100. ...  99.  99.  99.]
+ [ 43.  42.  41. ...  99.  99.  99.]]
+Normalized cloud cover contribution (0–1):
+[[1.   1.   1.   ... 1.   1.   1.  ]
+ [1.   1.   1.   ... 1.   0.   1.  ]
+ [1.   1.   1.   ... 1.   0.   1.  ]
+ ...
+ [1.   0.   0.   ... 0.02 0.02 0.02]
+ [1.   0.   0.   ... 0.02 0.02 0.02]
+ [1.   1.   1.   ... 0.02 0.02 0.02]]
+Input shape: (1059, 1799) Output shape: (1059, 1799)
+Input wind speed array (m/s):
+[[7.376236 7.438736 7.501236 ... 7.001236 7.126236 7.126236]
+ [7.438736 7.438736 7.438736 ... 7.063736 7.063736 7.126236]
+ [7.376236 7.376236 7.501236 ... 7.063736 7.063736 7.126236]
+ ...
+ [6.938736 7.001236 6.938736 ... 9.188736 8.876236 8.876236]
+ [6.938736 6.876236 6.876236 ... 9.126236 8.876236 9.001236]
+ [6.938736 6.876236 6.876236 ... 9.313736 9.313736 9.376236]]
+Normalized wind speed contribution (0–1):
+[[0.562706   0.5731227  0.5835393  ... 0.500206   0.5210393  0.5210393 ]
+ [0.5731227  0.5731227  0.5731227  ... 0.5106227  0.5106227  0.5210393 ]
+ [0.562706   0.562706   0.5835393  ... 0.5106227  0.5106227  0.5210393 ]
+ ...
+ [0.48978934 0.500206   0.48978934 ... 0.8647893  0.812706   0.812706  ]
+ [0.48978934 0.47937265 0.47937265 ... 0.8543727  0.812706   0.8335393 ]
+ [0.48978934 0.47937265 0.47937265 ... 0.8856227  0.8856227  0.8960393 ]]
+Why NumPy arrays matter
+The inputs are arrays, not single numbers. Suppose temperature, wind, cloud cover and dew point are each shaped (latitude, longitude) after choosing one forecast time. Each contains one value at every grid point. NumPy uses the same arithmetic and masking rules at all grid points at once; the combined index has the same 2-D shape as each input.
+
+Diagram showing several meteorological grids normalized to 0–1 and combined into one index grid
+
+When you load NetCDF data through xarray, select your variables and a forecast time first. Use .values to obtain a NumPy array if that is easier for your group's calculation:
+
+# Example pattern only: choose the actual variable name and lead dimension in YOUR file.
+# one_time = ds.isel({LEAD_DIM: 0})
+# temperature_array = one_time["your_temperature_variable"].values
+# print(temperature_array.shape)
+The example image illustrates the array workflow, not a required formula for your index. Index direction matters: for a threat index, larger contributions should correspond to more threat, unlike the pool-use example.
+
+Combining contributions with weights
+To illustrate element-by-element arithmetic, use small same-shape arrays as stand-ins for the four normalized contributions. In your project, you must calculate each contribution from the actual model data.
+
+# Illustrative NORMALIZED arrays on a small 2x2 grid.
+# These are dummy values; your group must calculate contributions from its data.
+t_cont = np.array([[0.8, 1.0], [0.4, 0.6]])
+w_cont = np.array([[0.2, 0.4], [0.8, 0.2]])
+d_cont = np.array([[0.6, 0.7], [0.4, 0.9]])
+cc_cont = np.array([[0.7, 0.8], [0.2, 0.5]])
+
+index_values = (t_cont * 0.6 + w_cont * 0.2 + cc_cont * 0.1 + d_cont * 0.1) * 100
+print("Illustrative pool-use index:")
+print(index_values)
+print("Shape of an input:", t_cont.shape)
+print("Shape of the output:", index_values.shape)
+
+Illustrative pool-use index:
+[[65. 83.]
+ [46. 54.]]
+Shape of an input: (2, 2)
+Shape of the output: (2, 2)
+index_values = (temp_contribution * 0.3 + prate_contribution * 0.2 + cape_contribution * 0.05 + gust_contribution * 0.1 + dpt_contribution * .05 + vis_contribution * .2 + clo_contribution * .05 + speed_contribution * .05) * 100
+print("Illustrative snow squall index:")
+print(index_values)
+print("Shape of an input:", temp_contribution.shape)
+print("Shape of the output:", index_values.shape)
+Illustrative snow squall index:
+[[14.642848 14.814218 14.906301 ... 17.80249  18.155943 18.38523 ]
+ [14.724931 14.824931 14.954218 ... 17.264574 12.48243  18.4238  ]
+ [14.712848 14.912133 15.155585 ... 17.41243  12.481717 18.2838  ]
+ ...
+ [14.52112   9.662491  9.521122 ... 39.910553 39.56117  39.728878]
+ [14.590406  9.538324  9.449038 ... 39.867752 39.530453 39.92265 ]
+ [14.570408 14.518325 14.439039 ... 41.91957  41.95917  42.41801 ]]
+Shape of an input: (1059, 1799)
+Shape of the output: (1059, 1799)
+Your group's task: design the actual index
+Identify at least four meaningful NWP inputs and explain their units, physical meaning, normalization rules and relative importance. Think through an ideal/low-threat, borderline, and high-threat example before using the model fields. You may use masks (np.where, Boolean indexing), arithmetic, and functions introduced in class.
+
+Keep the core calculation in a function accepting NumPy arrays of matching spatial shape. Its output should be a NumPy array with the same shape. Do not copy the pool-use thresholds or weights unless they are genuinely appropriate to your group's objective.
+
+def calculate_index(temp_f, precip_rate, cape, gusts, dpt, visi, clo, w_speed):
+    mask = (temp_f <= 32)
+    temp_contribution[mask] = 1.0
+
+    
+    prate_contribution = np.zeros_like(precip_rate)
+
+    mask = (precip_rate <= .0007)
+    prate_contribution[mask] = 0.0
+
+    mask = (precip_rate > .0007) & (precip_rate < .003)
+    prate_contribution[mask] = (precip_rate[mask] - .0007) / .0023
+
+    mask = (precip_rate >= .003)
+    prate_contribution[mask] = 1.0
+
+
+    cape_contribution = np.zeros_like(cape)
+
+    mask = (cape <= 0)
+    cape_contribution[mask] = 0.0
+
+    mask = (cape >= 0) & (cape < 50)
+    cape_contribution[mask] = (cape[mask] - 0) / 50
+
+    mask = (cape > 50)
+    cape_contribution[mask] = 1.0
+
+
+    gust_contribution = np.zeros_like(gusts)
+
+    mask = (gusts <= 7)
+    gust_contribution[mask] = 0.0
+
+    mask = (gusts > 7) & (gusts < 14)
+    gust_contribution[mask] = (gusts[mask] - 7) / 7
+        
+    mask = (gusts >= 14)
+    gust_contribution[mask] = 1.0
+
+
+    # Dew point
+    dpt_contribution = np.zeros_like(dpt)
+
+    mask = (dpt <= 10)
+    dpt_contribution[mask] = 0.0
+
+    mask = (dpt > 10) & (dpt < 29)
+    dpt_contribution[mask] = (dpt[mask] - 10) / 19
+
+    mask = (dpt >= 29)
+    dpt_contribution[mask] = 1.0
+
+
+    vis_contribution = np.zeros_like(visi)
+
+    mask = (visi >= 800)
+    vis_contribution[mask] = 0.0
+
+    mask = (visi >= 400) & (visi < 800)
+    vis_contribution[mask] = (visi[mask] - 800) / -400
+
+    mask = (visi <= 400)
+    vis_contribution[mask] = 1.0
+
+
+    clo_contribution = np.zeros_like(clo)
+
+    mask = (clo < 50)
+    clo_contribution[mask] = 0.0
+
+    mask = (clo >= 50) & (clo < 100)
+    clo_contribution[mask] = (clo[mask] - 50) / 50
+
+    mask = (clo >= 100)
+    clo_contribution[mask] = 1.0
+
+
+    speed_contribution = np.zeros_like(w_speed)
+
+    mask = (w_speed <= 4)
+    speed_contribution[mask] = 0.0
+
+    mask = (w_speed > 4) & (w_speed < 10)
+    speed_contribution[mask] = (w_speed[mask] - 4) / 6
+
+    mask = (w_speed >= 10)
+    speed_contribution[mask] = 1.0
+
+    index_values = (temp_contribution * 0.3 + prate_contribution * 0.2 + cape_contribution * 0.05 + gust_contribution * 0.1 + dpt_contribution * .05 + vis_contribution * .2 + clo_contribution * .05 + speed_contribution * .05) * 100
+
+    return index_values
+print(index_values)
+
+[[14.642848 14.814218 14.906301 ... 17.80249  18.155943 18.38523 ]
+ [14.724931 14.824931 14.954218 ... 17.264574 12.48243  18.4238  ]
+ [14.712848 14.912133 15.155585 ... 17.41243  12.481717 18.2838  ]
+ ...
+ [14.52112   9.662491  9.521122 ... 39.910553 39.56117  39.728878]
+ [14.590406  9.538324  9.449038 ... 39.867752 39.530453 39.92265 ]
+ [14.570408 14.518325 14.439039 ... 41.91957  41.95917  42.41801 ]]
+Simple checks
+After completing your function, use print() to inspect the input/output shapes, the smallest and largest calculated values, and what your index does in low- and high-end situations. If something looks unreasonable, revise the physical logic first.
+
+# Replace these placeholders with the actual variable names found in ds.data_vars.
+
+print("Shape of an input:", index_values.shape)
+print("Shape of the output:", index_values.shape)
+print("Max calculated value:", index_values.max)
+
+
+low = calculate_index(
+    50, 0.0005, 0, 5, 5, 1000, 100, 3
+)
+
+moderate = calculate_index(
+    38.5, 0.00185, 25, 10.5, 19.5, 600, 75, 7
+)
+
+high = calculate_index(
+    34.6, 0.00254, 40, 12.6, 25.2, 480, 60, 8.8
+)
+
+print("Low threat:", low)
+print("Moderate threat:", moderate)
+print("High threat:", high)
+Shape of an input: (1059, 1799)
+Shape of the output: (1059, 1799)
+Max calculated value: <built-in method max of numpy.ndarray object at 0x7d47a4cae730>
+Low threat: 5.0
+Moderate threat: 50.000000000000014
+High threat: 77.00000000000001
+3. Plot at least six forecast times
+Prepare a multipanel figure containing the calculated index and each of the input fields. Choose your map projection, labeling, scales, and layout; those plotting decisions are part of the assignment. Keep comparable fields on consistent color scales across lead times and include the model initialization and valid time in your titles. step often represents lead time, while valid_time is commonly a coordinate, not a dimension.
+
+No plotting function is supplied. Start with one lead, confirm it works, then repeat for at least six meaningful lead times.
+
+print("Dataset dimensions:", ds.sizes)
+print("Forecast dimension:", LEAD_DIM)
+print("Number of forecast times:", ds.sizes[LEAD_DIM])
+print("Available forecast steps:")
+print(ds[LEAD_DIM].values)
+pd.Timestamp(np.asarray(ds["time"].values).reshape(-1)[0])
+Dataset dimensions: Frozen({'step': 49, 'y': 1059, 'x': 1799})
+Forecast dimension: step
+Number of forecast times: 49
+Available forecast steps:
+[              0   3600000000000   7200000000000  10800000000000
+  14400000000000  18000000000000  21600000000000  25200000000000
+  28800000000000  32400000000000  36000000000000  39600000000000
+  43200000000000  46800000000000  50400000000000  54000000000000
+  57600000000000  61200000000000  64800000000000  68400000000000
+  72000000000000  75600000000000  79200000000000  82800000000000
+  86400000000000  90000000000000  93600000000000  97200000000000
+ 100800000000000 104400000000000 108000000000000 111600000000000
+ 115200000000000 118800000000000 122400000000000 126000000000000
+ 129600000000000 133200000000000 136800000000000 140400000000000
+ 144000000000000 147600000000000 151200000000000 154800000000000
+ 158400000000000 162000000000000 165600000000000 169200000000000
+ 172800000000000]
+Timestamp('2025-01-29 18:00:00')
+print(float(ds["tcc"].max()))
+100.0
+# Select one forecast step, then build your own multipanel plot.
+frame = ds.isel({LEAD_DIM: 0})
+print("Selected coordinates:", list(frame.coords))
+# TODO: extract your four+ inputs, call calculate_index, then plot
+#       the index and all inputs. Repeat for six meaningful steps.
+
+Selected coordinates: ['time', 'step', 'heightAboveGround', 'latitude', 'longitude', 'valid_time', 'gribfile_projection', 'surface', 'heightAboveGroundLayer', 'atmosphere']
+print("Dataset dimensions:", ds.sizes)
+    )
+
+
+
+
+    fig, axes = plt.subplots(
+        3, 3,
+        figsize=(24, 20),
+        subplot_kw={"projection": ccrs.PlateCarree()},
+        constrained_layout=True
+    )
+    axes = axes.flatten()
+
+
+
+    for j, (field, title) in enumerate(zip(fields, field_titles)):
+
+        ax = axes[j]
+
+        ax.set_extent(
+            [np.nanmin(lon), np.nanmax(lon), np.nanmin(lat), np.nanmax(lat)],
+            crs=ccrs.PlateCarree()
+        )
+
+
+
+        if j == 0:      # Snow Squall Threat Index
+            cmap, vmin, vmax = "YlOrRd", 0, 100
+        elif j == 1:    # Temperature
+            cmap, vmin, vmax = "coolwarm", -30, 80
+        elif j == 2:    # Precipitation rate
+            cmap, vmin, vmax = "turbo", 0, 10
+        elif j == 3:    # CAPE
+            cmap, vmin, vmax = "YlOrRd", 0, 160
+        elif j == 4:    # Wind gusts
+            cmap, vmin, vmax = "plasma", 0, 35
+        elif j == 5:    # Dew point
+            cmap, vmin, vmax = "coolwarm", 0, 65
+        elif j == 6:    # Visibility
+            cmap, vmin, vmax = "viridis", 0, 90000
+        elif j == 7:    # Cloud cover
+            cmap, vmin, vmax = "Greys", 0, 100
+        elif j == 8:    # Wind speed
+            cmap, vmin, vmax = "plasma", 0, 35
+        else:
+            cmap, vmin, vmax = "viridis", None, None
+
+        mesh = ax.pcolormesh(
+            lon, lat, field,
+            shading="auto",
+            cmap=cmap,
+            vmin=vmin,
+            vmax=vmax,
+            transform=ccrs.PlateCarree(),
+            zorder=1
+        )
+
+   
+
+        ax.add_feature(lakes, facecolor="none", edgecolor="steelblue", linewidth=0.6, zorder=3)
+        ax.add_feature(rivers, edgecolor="steelblue", linewidth=0.4, zorder=3)
+        ax.add_feature(states, edgecolor="black", facecolor="none", linewidth=0.7, zorder=4)
+        ax.add_feature(borders, edgecolor="black", linewidth=0.8, zorder=4)
+        ax.coastlines(resolution="50m", color="black", linewidth=0.8, zorder=4)
+
+        ax.gridlines(
+            crs=ccrs.PlateCarree(),
+            draw_labels=False,
+            linewidth=0.4,
+            color="gray",
+            alpha=0.5,
+            linestyle="--",
+            zorder=2
+        )
+
+        ax.set_title(title, fontsize=12, fontweight="bold", pad=8)
+
+        cbar = fig.colorbar(mesh, ax=ax, shrink=0.80, pad=0.03)
+        cbar.ax.tick_params(labelsize=9)
+
+
+
+
+    fig.suptitle(
+        "Snow Squall Threat Index Forecast\n"
+        f"Model Initialization: {init_time:%Y-%m-%d %H:%M} UTC\n"
+        f"Forecast {i+1} of {len(forecast_indices)} | "
+        f"Lead: +{lead_hr:03d} h | Valid: {valid_time:%Y-%m-%d %H:%M} UTC",
+        fontsize=18,
+        fontweight="bold"
+    )
+
+
+
+
+    plt.show()
+    plt.close(fig)
+Dataset dimensions: Frozen({'step': 49, 'y': 1059, 'x': 1799})
+Selected forecast indices: [ 0  9 19 28 38 48]
+
+Forecast 1 of 6
+Lead = +0 h
+Valid time = 2025-01-29 18:00:00
+
+
+Forecast 2 of 6
+Lead = +9 h
+Valid time = 2025-01-30 03:00:00
+
+
+Forecast 3 of 6
+Lead = +19 h
+Valid time = 2025-01-30 13:00:00
+
+
+Forecast 4 of 6
+Lead = +28 h
+Valid time = 2025-01-30 22:00:00
+
+
+Forecast 5 of 6
+Lead = +38 h
+Valid time = 2025-01-31 08:00:00
+
+
+Forecast 6 of 6
+Lead = +48 h
+Valid time = 2025-01-31 18:00:00
+
+4. Evaluate main, high-end, and low-end cases (three total)
+Acquire and save two additional event datasets using the same MS1 inventory-and-download approach and the same variable selection where appropriate. Each case should be a single consolidated NetCDF. Do not put a data-download loop in MS2 plotting or analysis cells. Add observation products and discuss where, when and why high or low index values agreed/disagreed with observed conditions.
+
+Describe at least one false alarm or missed threat (or explain convincingly if none appears). Explain any algorithm revision and its effect. Show a side-by-side comparison or quantitative count if helpful.
+
+For our high case, we selected a snow squall event in 2015. For our low case, we selected a random day from last October, from the time period where it didn't rain for 3 weeks.In the low case, snow squalls didn't occur but because of near-freezing temperatures it got somewhat close to occuring, so it was marked as roughly a 50 on our snow squall index. This wasn't fully a false alarm, but it shows that our criteria relies heavily on low enough temperatures to suffice. We also have visibilty weighted pretty heavily, which could create false alarms if areas get some heavy fog.
+
+# Work with your saved NetCDF files; do not re-download in this notebook.
+CASES = {"primary": PRIMARY_CASE, "high": HIGH_CASE, "low": LOW_CASE}
+for label, path in CASES.items():
+    if not path.exists():
+        print(label, "missing:", path)
+        continue
+    with xr.open_dataset(path) as case:
+        print(label, "dimensions:", case.sizes)
+        print("variables:", list(case.data_vars))
+        print("coordinates:", list(case.coords))
+        # TODO: Calculate your index for selected forecast times.
+        # TODO: Compare the results with observations for this case.
+
+def index_for_frame(frame):
+    return calculate_index(
+        (frame["t2m"].values - 273.15) * 9/5 + 32,   
+        frame["prate"].values,                        
+        frame["cape"].values,
+        frame["gust"].values,
+        (frame["d2m"].values - 273.15) * 9/5 + 32,   
+        frame["vis"].values,
+        frame["tcc"].values,                         
+        frame["max_10si"].values,
+    )
+
+STEPS = {
+    "high": [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],
+    "low":  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
+            16,17,18,19,20,21,22,23,24,25,26,27,28
+            ,29,30,31,32,33,34,35,36,37,38,39,40,41,
+            42,43,44,45,46,47,48],
+}
+
+for label in ["high", "low"]:
+    path = CASES[label]
+    with xr.open_dataset(path) as case:
+        n = case.sizes[LEAD_DIM]
+        for k in STEPS[label]:
+            if k >= n:                                
+                print(f"{label}: step {k} not in file ({n} steps), skipping")
+                continue
+            idx = index_for_frame(case.isel({LEAD_DIM: k}))
+            valid = pd.Timestamp(np.asarray(case["valid_time"].isel({LEAD_DIM: k}).values).reshape(-1)[0])
+            print(f"{label} | step {k:02d} | valid {valid} | "
+                  f"max {np.nanmax(idx):5.1f} | mean {np.nanmean(idx):5.1f} | "
+                  f"% of grid > 50: {100*np.mean(idx > 50):5.2f}")
+sh: 1: getfattr: not found
+sh: 1: getfattr: not found
+sh: 1: getfattr: not found
+primary dimensions: Frozen({'step': 49, 'y': 1059, 'x': 1799})
+variables: ['t2m', 'vis', 'gust', 'prate', 'max_10si', 'u10', 'v10', 'cape', 'tcc', 'd2m']
+coordinates: ['time', 'step', 'heightAboveGround', 'latitude', 'longitude', 'valid_time', 'gribfile_projection', 'surface', 'heightAboveGroundLayer', 'atmosphere']
+high dimensions: Frozen({'step': 16, 'y': 1059, 'x': 1799})
+variables: ['t2m', 'vis', 'gust', 'prate', 'max_10si', 'u10', 'v10', 'cape', 'tcc', 'd2m']
+coordinates: ['time', 'step', 'heightAboveGround', 'latitude', 'longitude', 'valid_time', 'gribfile_projection', 'surface', 'atmosphere']
+low dimensions: Frozen({'step': 49, 'y': 1059, 'x': 1799})
+variables: ['t2m', 'vis', 'gust', 'prate', 'max_10si', 'u10', 'v10', 'cape', 'tcc', 'd2m']
+coordinates: ['time', 'step', 'heightAboveGround', 'latitude', 'longitude', 'valid_time', 'gribfile_projection', 'surface', 'heightAboveGroundLayer', 'atmosphere']
+sh: 1: getfattr: not found
+high | step 00 | valid 2015-02-14 18:00:00 | max  74.1 | mean  20.0 | % of grid > 50:  3.33
+high | step 01 | valid 2015-02-14 19:00:00 | max  82.7 | mean  19.6 | % of grid > 50:  2.96
+high | step 02 | valid 2015-02-14 20:00:00 | max  88.9 | mean  20.0 | % of grid > 50:  3.07
+high | step 03 | valid 2015-02-14 21:00:00 | max  90.5 | mean  20.2 | % of grid > 50:  2.87
+high | step 04 | valid 2015-02-14 22:00:00 | max  87.1 | mean  20.3 | % of grid > 50:  2.22
+high | step 05 | valid 2015-02-14 23:00:00 | max  84.6 | mean  20.0 | % of grid > 50:  1.28
+high | step 06 | valid 2015-02-15 00:00:00 | max  86.4 | mean  20.2 | % of grid > 50:  0.98
+high | step 07 | valid 2015-02-15 01:00:00 | max  87.2 | mean  20.7 | % of grid > 50:  0.95
+high | step 08 | valid 2015-02-15 02:00:00 | max  88.7 | mean  21.3 | % of grid > 50:  1.04
+high | step 09 | valid 2015-02-15 03:00:00 | max  93.8 | mean  21.9 | % of grid > 50:  1.09
+high | step 10 | valid 2015-02-15 04:00:00 | max  87.7 | mean  22.4 | % of grid > 50:  1.17
+high | step 11 | valid 2015-02-15 05:00:00 | max  85.2 | mean  22.8 | % of grid > 50:  1.30
+high | step 12 | valid 2015-02-15 06:00:00 | max  87.1 | mean  23.2 | % of grid > 50:  1.41
+high | step 13 | valid 2015-02-15 07:00:00 | max  94.4 | mean  23.6 | % of grid > 50:  1.57
+high | step 14 | valid 2015-02-15 08:00:00 | max  91.5 | mean  24.0 | % of grid > 50:  1.81
+high | step 15 | valid 2015-02-15 09:00:00 | max  92.8 | mean  24.3 | % of grid > 50:  2.06
+sh: 1: getfattr: not found
+low | step 00 | valid 2026-10-06 18:00:00 | max  75.0 | mean  10.5 | % of grid > 50:  0.01
+low | step 01 | valid 2026-10-06 19:00:00 | max  75.1 | mean  10.7 | % of grid > 50:  0.04
+low | step 02 | valid 2026-10-06 20:00:00 | max  75.2 | mean  11.0 | % of grid > 50:  0.03
+low | step 03 | valid 2026-10-06 21:00:00 | max  75.1 | mean  11.1 | % of grid > 50:  0.04
+low | step 04 | valid 2026-10-06 22:00:00 | max  75.1 | mean  11.2 | % of grid > 50:  0.05
+low | step 05 | valid 2026-10-06 23:00:00 | max  75.2 | mean  11.1 | % of grid > 50:  0.05
+low | step 06 | valid 2026-10-07 00:00:00 | max  74.9 | mean  11.0 | % of grid > 50:  0.05
+low | step 07 | valid 2026-10-07 01:00:00 | max  75.1 | mean  11.2 | % of grid > 50:  0.05
+low | step 08 | valid 2026-10-07 02:00:00 | max  75.1 | mean  11.4 | % of grid > 50:  0.04
+low | step 09 | valid 2026-10-07 03:00:00 | max  75.1 | mean  11.6 | % of grid > 50:  0.04
+low | step 10 | valid 2026-10-07 04:00:00 | max  75.1 | mean  11.7 | % of grid > 50:  0.03
+low | step 11 | valid 2026-10-07 05:00:00 | max  75.1 | mean  11.7 | % of grid > 50:  0.03
+low | step 12 | valid 2026-10-07 06:00:00 | max  74.9 | mean  11.7 | % of grid > 50:  0.04
+low | step 13 | valid 2026-10-07 07:00:00 | max  74.7 | mean  11.7 | % of grid > 50:  0.04
+low | step 14 | valid 2026-10-07 08:00:00 | max  74.6 | mean  11.7 | % of grid > 50:  0.04
+low | step 15 | valid 2026-10-07 09:00:00 | max  74.3 | mean  11.8 | % of grid > 50:  0.04
+low | step 16 | valid 2026-10-07 10:00:00 | max  70.5 | mean  11.8 | % of grid > 50:  0.05
+low | step 17 | valid 2026-10-07 11:00:00 | max  70.0 | mean  11.8 | % of grid > 50:  0.05
+low | step 18 | valid 2026-10-07 12:00:00 | max  70.0 | mean  11.6 | % of grid > 50:  0.08
+low | step 19 | valid 2026-10-07 13:00:00 | max  73.7 | mean  11.5 | % of grid > 50:  0.09
+low | step 20 | valid 2026-10-07 14:00:00 | max  74.5 | mean  11.6 | % of grid > 50:  0.08
+low | step 21 | valid 2026-10-07 15:00:00 | max  74.4 | mean  11.6 | % of grid > 50:  0.07
+low | step 22 | valid 2026-10-07 16:00:00 | max  74.3 | mean  11.5 | % of grid > 50:  0.06
+low | step 23 | valid 2026-10-07 17:00:00 | max  69.1 | mean  11.5 | % of grid > 50:  0.05
+low | step 24 | valid 2026-10-07 18:00:00 | max  67.5 | mean  11.7 | % of grid > 50:  0.05
+low | step 25 | valid 2026-10-07 19:00:00 | max  70.0 | mean  11.8 | % of grid > 50:  0.04
+low | step 26 | valid 2026-10-07 20:00:00 | max  70.0 | mean  11.8 | % of grid > 50:  0.05
+low | step 27 | valid 2026-10-07 21:00:00 | max  69.3 | mean  11.7 | % of grid > 50:  0.04
+low | step 28 | valid 2026-10-07 22:00:00 | max  73.8 | mean  11.6 | % of grid > 50:  0.03
+low | step 29 | valid 2026-10-07 23:00:00 | max  71.8 | mean  11.4 | % of grid > 50:  0.03
+low | step 30 | valid 2026-10-08 00:00:00 | max  71.1 | mean  11.1 | % of grid > 50:  0.03
+low | step 31 | valid 2026-10-08 01:00:00 | max  72.6 | mean  11.1 | % of grid > 50:  0.03
+low | step 32 | valid 2026-10-08 02:00:00 | max  70.8 | mean  11.2 | % of grid > 50:  0.02
+low | step 33 | valid 2026-10-08 03:00:00 | max  70.0 | mean  11.3 | % of grid > 50:  0.02
+low | step 34 | valid 2026-10-08 04:00:00 | max  69.3 | mean  11.3 | % of grid > 50:  0.01
+low | step 35 | valid 2026-10-08 05:00:00 | max  70.0 | mean  11.3 | % of grid > 50:  0.01
+low | step 36 | valid 2026-10-08 06:00:00 | max  67.2 | mean  11.4 | % of grid > 50:  0.02
+low | step 37 | valid 2026-10-08 07:00:00 | max  70.0 | mean  11.4 | % of grid > 50:  0.01
+low | step 38 | valid 2026-10-08 08:00:00 | max  69.1 | mean  11.5 | % of grid > 50:  0.02
+low | step 39 | valid 2026-10-08 09:00:00 | max  68.6 | mean  11.6 | % of grid > 50:  0.02
+low | step 40 | valid 2026-10-08 10:00:00 | max  68.2 | mean  11.7 | % of grid > 50:  0.02
+low | step 41 | valid 2026-10-08 11:00:00 | max  70.0 | mean  11.8 | % of grid > 50:  0.02
+low | step 42 | valid 2026-10-08 12:00:00 | max  68.4 | mean  11.9 | % of grid > 50:  0.02
+low | step 43 | valid 2026-10-08 13:00:00 | max  70.0 | mean  12.0 | % of grid > 50:  0.02
+low | step 44 | valid 2026-10-08 14:00:00 | max  68.2 | mean  12.0 | % of grid > 50:  0.01
+low | step 45 | valid 2026-10-08 15:00:00 | max  69.0 | mean  11.8 | % of grid > 50:  0.01
+low | step 46 | valid 2026-10-08 16:00:00 | max  70.0 | mean  11.8 | % of grid > 50:  0.01
+low | step 47 | valid 2026-10-08 17:00:00 | max  70.0 | mean  11.8 | % of grid > 50:  0.01
+low | step 48 | valid 2026-10-08 18:00:00 | max  67.4 | mean  11.8 | % of grid > 50:  0.01
+5. Save an index-only PNG for EVERY forecast step
+After the scientific index and plotting work, write your own loop to save one threat-index image per forecast lead. Verify the actual lead values in your NetCDF (step is often a timedelta), not simply the loop index. Save .png files with sortable names such as threat_006.png and close figures after saving.
+
+Student tasks: index function call, projection, map layout, color scale, titles, filename construction, and figure saving. These are not prewritten for you.
+
+for k in range(ds.sizes[LEAD_DIM]):
+    frame = ds.isel({LEAD_DIM: k})
+
+   
+    temp_f = (frame["t2m"] - 273.15) * 9/5 + 32
+    precip_rate = frame["prate"]      
+    cape = frame["cape"]
+    gusts = frame["gust"]
+    dpt_f = (frame["d2m"] - 273.15) * 9/5 + 32
+    visi = frame["vis"]
+    clo = frame["tcc"]          
+    w_speed = frame["max_10si"]
+
+    index_values = calculate_index(temp_f.values, precip_rate.values, cape.values,
+                                   gusts.values, dpt_f.values, visi.values,
+                                   clo.values, w_speed.values)
+
+    # Real lead hours from the coordinate, for the filename
+    lead = frame[LEAD_DIM].values
+    lead_hr = int(round(pd.Timedelta(lead).total_seconds() / 3600))
+    valid_time = pd.Timestamp(np.asarray(frame["valid_time"].values).reshape(-1)[0])
+
+
+    fig, ax = plt.subplots(figsize=(11, 7), subplot_kw={"projection": ccrs.PlateCarree()},
+                           constrained_layout=True)
+    ax.set_extent([np.nanmin(lon), np.nanmax(lon), np.nanmin(lat), np.nanmax(lat)],
+                  crs=ccrs.PlateCarree())
+    mesh = ax.pcolormesh(lon, lat, index_values, shading="auto", cmap="YlOrRd",
+                         vmin=0, vmax=100, transform=ccrs.PlateCarree(), zorder=1)
+    ax.add_feature(lakes, facecolor="none", edgecolor="steelblue", linewidth=0.6, zorder=3)
+    ax.add_feature(rivers, edgecolor="steelblue", linewidth=0.4, zorder=3)
+    ax.add_feature(states, edgecolor="black", facecolor="none", linewidth=0.7, zorder=4)
+    ax.add_feature(borders, edgecolor="black", linewidth=0.8, zorder=4)
+    ax.coastlines(resolution="50m", color="black", linewidth=0.8, zorder=4)
+    fig.colorbar(mesh, ax=ax, shrink=0.8, pad=0.03)
+
+    ax.set_title(f"{field_titles[0]}\nInit: {init_time} | Lead: +{lead_hr:03d} h | Valid: {valid_time}",
+                 fontsize=12, fontweight="bold")
+
+    fig.savefig(OUTPUT_DIR / f"threat_{lead_hr:03d}.png", dpi=150)
+    plt.close(fig)
+    print(f"Saved threat_{lead_hr:03d}.png")
+Saved threat_000.png
+Saved threat_001.png
+Saved threat_002.png
+Saved threat_003.png
+Saved threat_004.png
+Saved threat_005.png
+Saved threat_006.png
+Saved threat_007.png
+Saved threat_008.png
+Saved threat_009.png
+Saved threat_010.png
+Saved threat_011.png
+Saved threat_012.png
+Saved threat_013.png
+Saved threat_014.png
+Saved threat_015.png
+Saved threat_016.png
+Saved threat_017.png
+Saved threat_018.png
+Saved threat_019.png
+Saved threat_020.png
+Saved threat_021.png
+Saved threat_022.png
+Saved threat_023.png
+Saved threat_024.png
+Saved threat_025.png
+Saved threat_026.png
+Saved threat_027.png
+Saved threat_028.png
+Saved threat_029.png
+Saved threat_030.png
+Saved threat_031.png
+Saved threat_032.png
+Saved threat_033.png
+Saved threat_034.png
+Saved threat_035.png
+Saved threat_036.png
+Saved threat_037.png
+Saved threat_038.png
+Saved threat_039.png
+Saved threat_040.png
+Saved threat_041.png
+Saved threat_042.png
+Saved threat_043.png
+Saved threat_044.png
+Saved threat_045.png
+Saved threat_046.png
+Saved threat_047.png
+Saved threat_048.png
+6. Transfer working code into an offline Python script
+Read MS2_notebook_to_script_Revised.md. Put imports, saved-file configuration, completed calculation and plotting functions, and a time loop in threat_index.py. Use no plt.show() or Herbie calls in the required script; activate the installed course conda environment in terminal first.
+
+Example:
+
+conda activate meteo473_sp26   # adjust to actual installed course environment
+cd /courses/meteo473/sp26/group0  # example only: use your actual shared group directory
+python threat_index.py
+Your actual group path may also be accessible through a home-directory symlink. Run pwd -P to check the physical directory.
+
+A cron/new-data pipeline is an OPTIONAL excellence feature only after the offline script works. Confirm one saved map per forecast hour and inspect first, middle and last.
+
+Your results and reflection: Our snow squall threat index combines eight different weather variables: temperature, precipitation rate, CAPE, wind gusts, dew point, visibility, cloud cover, and wind speed. Each variable contributes to the final score based on its thresholds and assigned weight. The final index ranges from 0 to 100, with lower values representing a lower threat and higher values representing conditions that are more favorable for snow squalls.
+
+The biggest adjustments we made while developing our formula was the weights and ranges we set for each varible. After discovering what the National Weather Service uses for their own snow squall index, we thought it would be best to add more weight to varibles such as precipitation rate, and lower our cape values for that "ideal" situation.
+
+If we had more time to work on this project, we would test our index against more past snow squall events to see how accurately it identifies areas of higher threat. Based on those results, we would adjust the thresholds and weights and look for ways to improve the overall accuracy of the index.
+
+7. Individual contributions and AI Use Disclosure
+**Group contributions:** [Each student, concrete role, validation and collaboration]  
+**AI disclosure:** [Tools used; conceptual help/small snippets; what you changed and independently tested; or explicitly no AI use.] Follow the applicable MS1–MS2 permissions.
+Our group used AI to help organize and develop a few of our plotted maps. We also used it to help us get started creating the maps, giving it our variables. Specifically, we used it to rearrange the layout of all our maps to make them appropriately sized for viewing. For step 6 we also used AI to help debug our code as we were having some trouble withe NetCDF file. For step 4, we used it to help with our ideal,low,high end cases by making it give us our values that we would eventually use for our cases. For the maps, we were having triuble changing the color bars for individual maps so we used it for that as well.
+
+Molly Godfried: Completed step 2 with Josh, including setting the ranges for all variables for our "1" values and "0" values, weights and contributions for all variables. worked together in class to combine contributions and weights, and create the index by combining all the code we created previously. Also worked all together in class for the simple checks using our high, moderate, and low cases. Completed step 6.
+
+Josh Cooper: For step 2, molly and I came up with our custom weights for all of the variables and all of the ranges for them. We also did the combining of our contributions and weights together by using all of our code we had already used. I was able to complete step 4 by collecting two new datasets that we would eventually use. I also was able to research a real snow squall parameter that is already out there being used today, to help adjust our variables to make our snow squall paramater as accurate as possible.
+
+Jake Soldani: My work mostly consisted of putting the code for the map together and the PNG files together as well. I helped a lot with debugging and troubleshooting on earlier steps too from typos or faulty NetCDFs or otherwise, as well as setup things like going back to MS1 to get the high and low cases. Also I did the explanations for the table in #1
+
+Before submitting: ≥4 input variables; named reusable array function; logically tested index; ≥6 multi-panel time-step figures; high/low case tests with observation-based discussion; all-time single-panel map script running offline; interpretation/limitations/contributions/AI disclosure.
+
+Individual Canvas submission (required): Each member must submit a separate, candid summary of their own work, teammates’ work, and how the group collaborated. Group notebook notes do not substitute for the Canvas response.
