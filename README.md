@@ -6,9 +6,9 @@
 
 | Group member | Role and specific contributions |
 |---|---|
-| Jake |  Put together the map code and PNG files. Helped with debugging and troubleshooting earlier steps, including fixing typos and issues with NetCDF files, retrieved the high and low cases from MS1, and wrote the explanations for the weights. |
-| Molly | Combined the weighted contributions and previously written code into the final index, and participated in testing the high, moderate, and low cases. |
-| Josh |  Helped combine the weighted contributions and code to create the index, completed Step 4 by collecting two new datasets that would be used later, and researched an existing snow squall parameter to help adjust the variables and improve the index. |
+| Jake |  I did part of the Readme, set up the Github repository and uploaded the files, did some writing on the site explaining the index.  |
+| Molly | For writing, I completed purpose and audience, results in read me and scale interpretations and limitations in method. |
+| Josh | I contributed to the read me section that explains our choice of model and reasoning for our choice. I also completed the model/dataset, variables/units, and index function part of the read me. |
 
 
 ## Purpose and audience
