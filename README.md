@@ -45,11 +45,10 @@ For our high-end case, we selected a snow squall event from 2015. This case repr
 
 | Path | Purpose |
 |---|---|
-| `website/` | HTML / CSS / JavaScript and final displayed PNGs |
 | `scripts/` | Code for calculating the index and exporting plots |
 | `notebooks/` | Explanatory and evaluation notebooks |
-| `docs/` | Methods, evaluation, accessibility and disclosures |
-| `data/` | Local model files only; ignored by GitHub |
+| `README/` | Methods, evaluation, accessibility and disclosures |
+
 
 ## Collaboration and AI use
 
