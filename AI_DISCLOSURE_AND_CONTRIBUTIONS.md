@@ -21,6 +21,8 @@ Member 2: Josh Cooper
 - Example prompts, generated output and where incorporated: For example, I pasted into chat the relevant parts of the read me template and gave a general description of our index and told it to answer the questions using our snow squall index i had described to it.  
 - Corrections / tests of AI output and what I learned: WHatever output chat gave me, I edited it to make sure its more specific/relevant to each question that I was doing.
 
+Member 3: Molly
+
  Files, sections and tasks I directly contributed: For writing, I completed purpose and audience, results in read me and scale interpretations and limitations in method. 
 - How I tested the parts I worked on: Copying and pasted what I wrote into our code and refreshing the website to make sure it appeared. 
 - One specific choice I made and why: Uploading my original writing into chat along with the prompt we were given and the entire MS2 file, and asked chat to revise my writing in order to explain and included everything we were asked to include in order to recieve full credit. 
