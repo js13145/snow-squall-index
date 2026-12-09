@@ -19,7 +19,7 @@ Member 2: Josh Cooper
 - One specific choice I made and why: I gave the AI a broad prompt that I needed to be answered and used its output to give me a headstart on what I needed to write, for example, in the read me sections.
 - AI tools used (or "none"): ChatGPT
 - Example prompts, generated output and where incorporated: For example, I pasted into chat the relevant parts of the read me template and gave a general description of our index and told it to answer the questions using our snow squall index i had described to it.  
-- Corrections / tests of AI output and what I learned: WHatever output chat gave me, I edited it to make sure its more specific/relevant to each question that I was doing.
+- Corrections / tests of AI output and what I learned: Whatever output chat gave me, I edited it to make sure its more specific/relevant to each question that I was doing.
 
 Member 3: Molly
 
